@@ -1,33 +1,46 @@
 version: 0.2
 
+# Deployment targets are supplied via CodeBuild environment variables or
+# AWS Systems Manager Parameter Store — never hardcode host IPs or SSH keys.
+# For production workloads, prefer ECS/EKS deployments driven by IAM roles
+# instead of mutating EC2 instances directly.
 env:
+  variables:
+    IMAGE_NAME: "ghcr.io/tayyabmasood911/python-aws-cicd-pipeline"
+    AWS_DEFAULT_REGION: "us-east-1"
+    DEPLOY_MODE: "none" # Set to "ssm" after configuring DEPLOY_TARGET_TAG or Parameter Store values.
   parameter-store:
-    SSH_KEY: "/prod/ec2/private_key"
+    DEPLOY_HOST: "/python-aws-cicd/deploy_host"
+    DEPLOY_INSTANCE_ID: "/python-aws-cicd/deploy_instance_id"
 
 phases:
   install:
     runtime-versions:
-      python: 3.11
+      python: 3.12
     commands:
-      - echo "Setting up secure SSH environment..."
-      - mkdir -p ~/.ssh
-      - echo "$SSH_KEY" > ~/.ssh/id_rsa
-      - chmod 600 ~/.ssh/id_rsa
-      # Using a clean multi-line echo statement to bypass parsing bugs
-      - echo "Host *" > ~/.ssh/config
-      - echo "    StrictHostKeyChecking no" >> ~/.ssh/config
-      - echo "Upgrading local environment dependencies..."
       - python -m pip install --upgrade pip
       - pip install -r requirements.txt
 
   pre_build:
     commands:
-      - echo "Executing validation testing checks..."
-      - pytest test_app.py
+      - python -m py_compile app.py test_app.py
+      - pytest -v
 
   build:
     commands:
-      - echo "Syncing application repository with EC2 instance..."
-      - rsync -avz -e "ssh -i ~/.ssh/id_rsa" --exclude '.git' ./ ubuntu@13.48.83.32:/home/ubuntu/app
-      - echo "Executing server background environment refresh..."
-      - ssh -i ~/.ssh/id_rsa ubuntu@13.48.83.32 "chmod +x /home/ubuntu/app/start_server.sh && /home/ubuntu/app/start_server.sh"
+      - IMAGE_TAG="${CODEBUILD_RESOLVED_SOURCE_VERSION:-latest}"
+      - docker build -t "${IMAGE_NAME}:${IMAGE_TAG}" .
+
+  post_build:
+    commands:
+      - |
+        if [ "${DEPLOY_MODE}" = "ssm" ] && [ -n "${DEPLOY_INSTANCE_ID:-}" ]; then
+          echo "Triggering deployment via AWS Systems Manager (IAM role auth, no SSH keys)..."
+          aws ssm send-command \
+            --region "${AWS_DEFAULT_REGION}" \
+            --instance-ids "${DEPLOY_INSTANCE_ID}" \
+            --document-name "AWS-RunShellScript" \
+            --parameters 'commands=["chmod +x /opt/python-aws-cicd-pipeline/start_server.sh","APP_DIR=/opt/python-aws-cicd-pipeline /opt/python-aws-cicd-pipeline/start_server.sh"]'
+        else
+          echo "Skipping remote deploy (set DEPLOY_MODE=ssm and Parameter Store /python-aws-cicd/deploy_instance_id to enable)."
+        fi

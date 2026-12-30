@@ -1,18 +1,39 @@
-#!/bin/bash
-# 1. Jump to target workspace directory
-cd /home/ubuntu/app
+#!/usr/bin/env bash
+set -euo pipefail
 
-# 2. Make sure the host has its package repositories up to date
-sudo apt update -y
+# Runtime settings come from environment variables rather than hardcoded hosts.
+APP_DIR="${APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-8080}"
+WORKERS="${WORKERS:-2}"
+PID_FILE="${PID_FILE:-${APP_DIR}/gunicorn.pid}"
 
-# 3. Ensure Pip is present on the machine
-sudo apt install python3-pip -y
+cd "${APP_DIR}"
 
-# 4. Wipe out any active processes competing for Web Port 80
-sudo kill -9 $(sudo lsof -t -i:80) || true
+if [[ -d "${APP_DIR}/.venv/bin" ]]; then
+  # shellcheck disable=SC1091
+  source "${APP_DIR}/.venv/bin/activate"
+fi
 
-# 5. Install the updated application requirements safely
-sudo pip3 install -r requirements.txt --break-system-packages
+if ! command -v gunicorn >/dev/null 2>&1; then
+  echo "ERROR: gunicorn is not installed in the active environment." >&2
+  exit 1
+fi
 
-# 6. Boot the server background daemon completely detached
-sudo nohup python3 app.py > /dev/null 2>&1 &
+if [[ -f "${PID_FILE}" ]]; then
+  OLD_PID="$(cat "${PID_FILE}")"
+  if kill -0 "${OLD_PID}" >/dev/null 2>&1; then
+    echo "Stopping previous Gunicorn process (${OLD_PID})..."
+    kill "${OLD_PID}"
+    sleep 2
+  fi
+  rm -f "${PID_FILE}"
+fi
+
+echo "Starting Gunicorn on ${HOST}:${PORT} with ${WORKERS} workers..."
+exec gunicorn "app:app" \
+  --workers "${WORKERS}" \
+  --bind "${HOST}:${PORT}" \
+  --pid "${PID_FILE}" \
+  --access-logfile - \
+  --error-logfile -

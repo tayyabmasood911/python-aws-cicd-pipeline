@@ -1,132 +1,104 @@
-# :rocket: Python Aws Cicd Pipeline
+# Python AWS CI/CD Pipeline
 
 <p align="center">
-  <img src="docs/images/architecture-white.jpg" alt="Python AWS Automated CI/CD Pipeline" width="100%" style="border-radius: 8px; border: 1px solid #e2e8f0;" />
+  <img src="docs/images/architecture-white.jpg" alt="Python AWS CI/CD Pipeline Architecture" width="100%" />
 </p>
 
-<div align="center">
+A minimal Flask web application paired with Gunicorn, pytest checks, a multi-stage non-root `Dockerfile`, starter Kubernetes manifests, an AWS CodeBuild `buildspec.yml`, and a GitHub Actions workflow using AWS OIDC and Systems Manager (SSM) instead of SSH keys.
 
-[![Status](https://img.shields.io/badge/status-production--ready-brightgreen?style=for-the-badge&logo=git)]()
-[![Domain](https://img.shields.io/badge/domain-Cloud--Architecture--and--IaC-blueviolet?style=for-the-badge)]()
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=for-the-badge&logo=github)](https://github.com/tayyabmasood911/python-aws-cicd-pipeline/pulls)
-[![Security Hardened](https://img.shields.io/badge/security-hardened-red?style=for-the-badge&logo=shield)]()
+> **Status & Honesty Note:** This repository is a CI/CD starter/example. Unit tests and static manifest/config checks pass locally. The AWS CodeBuild pipeline, SSM target instance, container registry publish, and Kubernetes manifests **have not been live-deployed** from this repository.
 
-</div>
+## Security Note (Important)
 
----
+An earlier revision of `buildspec.yml` contained a hardcoded EC2 IP address, SSH key setup from Parameter Store, and disabled SSH host key verification. Those have been **removed**.
 
-## :memo: Executive Summary
+- Never commit public IPs, SSH private keys, or static AWS access keys.
+- Use **IAM roles / GitHub Actions OIDC** (`aws-actions/configure-aws-credentials@v4`) for short-lived credentials.
+- Store environment-specific targets (instance IDs, hosts, cluster names) in **AWS Systems Manager Parameter Store** or GitHub repository variables.
+- Prefer **AWS Systems Manager (SSM) Run Command**, **ECS**, or **EKS** over direct SSH deployments. If you ever had an EC2 host tied to an old committed IP or key, rotate the key pair and restrict security group rules.
 
-**Python Aws Cicd Pipeline** is an enterprise-grade production engineering implementation designed for mission-critical deployments. Built to meet stringent requirements for **99.99% availability**, zero-trust security boundaries, automated resilience, and seamless CI/CD delivery.
+## What Is Included
 
-Key operational outcomes:
-- **Resilience:** Multi-zone high availability with automated fault detection and recovery.
-- **Scalability:** Elastic horizontal scaling responsive to real-time workload demand.
-- **Security:** Strict adherence to least-privilege RBAC, encrypted communications, and zero committed secrets.
-- **Maintainability:** Modular, declarative configuration aligned with cloud-native industry standards.
+- **`app.py`**: Flask service exposing `/`, `/healthz`, and `/api/info`. Uses Gunicorn for container/server execution (local `python app.py` binds to `127.0.0.1:8080`).
+- **`requirements.txt`**: Pinned `flask`, `gunicorn`, `pytest`, and `pyyaml`.
+- **`test_app.py`**: Pytest tests covering HTTP routes/status codes, YAML validity, image/port consistency, and static checks preventing hardcoded IPs, keys, or disabled SSH host key verification.
+- **`start_server.sh`**: Gunicorn startup script configured via environment variables (`APP_DIR`, `HOST`, `PORT`, `WORKERS`, `PID_FILE`) with no `sudo apt` or privileged port 80 usage.
+- **`Dockerfile` & `.dockerignore`**: Multi-stage `python:3.12-slim` image running Gunicorn as non-root user `10001:10001` on port `8080`, with a `HEALTHCHECK` against `/healthz`.
+- **`k8s/`**: Namespace (`python-aws-cicd` with restricted Pod Security labels), Deployment (`ghcr.io/tayyabmasood911/python-aws-cicd-pipeline:latest`, non-root securityContext, read-only root filesystem, `/healthz` probes), ClusterIP Service, and `kustomization.yaml`.
+- **`buildspec.yml`**: AWS CodeBuild spec that installs deps, runs `py_compile` + `pytest`, builds the Docker image, and optionally triggers an SSM Run Command deployment when `DEPLOY_MODE=ssm` and `/python-aws-cicd/deploy_instance_id` is configured in Parameter Store.
+- **`.github/workflows/ci.yml`**: Runs syntax check, `flake8`, `pytest -v`, `docker build`, and an optional `deploy-aws` job gated on `github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.ENABLE_AWS_DEPLOY == 'true'` using OIDC + SSM.
 
----
-
-## :building_construction: System Architecture
-
-```text
-+-------------------------------------------------------------------------------+
-|                       Python Aws Cicd Pipeline Architecture Blueprint                    |
-|                                                                               |
-|   [Client Ingress] ===> [API Gateway / Traffic Router (TLS 1.3 / mTLS)]       |
-|                                     |                                         |
-|                                     v                                         |
-|                         [Core Workload Cluster]                               |
-|                         (Multi-Replica / Multi-AZ)                            |
-|                                     |                                         |
-|                 +-------------------+-------------------+                     |
-|                 |                                       |                     |
-|                 v                                       v                     |
-|     [Persistence & Storage Layer]           [Observability & Telemetry Engine]|
-|      (Encrypted at Rest / KMS)              (Prometheus / OTLP / OpenSearch)  |
-+-------------------------------------------------------------------------------+
-```
-
----
-
-## :sparkles: Key Enterprise Capabilities
-
-- :zap: **High Availability & Fault Tolerance:** Eliminates single points of failure via multi-node redundancy and health check probes.
-- :shield: **Zero-Trust Security Posture:** Enforces non-root runtime environments, ephemeral credentials, and automated vulnerability scanning.
-- :chart_with_upwards_trend: **Elastic Autoscaling:** Dynamic resource provisioning based on custom throughput, memory pressure, and queue depth.
-- :mag: **Full-Stack Observability:** Standardized structured telemetry, metrics instrumentation, and distributed request tracing.
-- :package: **GitOps & CI/CD Automation:** Infrastructure and configuration managed declaratively with automated testing and continuous deployment.
-
----
-
-## :file_folder: Repository Directory Structure
+## Repository Structure
 
 ```text
 .
-|-- config/              # Declarative configuration and environment definitions
-|-- src/                 # Production source code and manifests
-|-- scripts/             # Operational automation, setup, and maintenance scripts
-|-- tests/               # Comprehensive validation and unit test suites
-|-- LICENSE              # MIT Open Source License
-`-- README.md            # Enterprise architectural documentation
+|-- .github/workflows/
+|   `-- ci.yml               # GitHub Actions CI & optional OIDC/SSM deploy
+|-- docs/images/             # Architecture diagrams
+|-- k8s/
+|   |-- deployment.yaml
+|   |-- namespace.yaml
+|   `-- service.yaml
+|-- .dockerignore
+|-- .gitignore
+|-- app.py                   # Flask app (/, /healthz, /api/info)
+|-- buildspec.yml            # AWS CodeBuild spec (no SSH keys or hardcoded IPs)
+|-- Dockerfile               # Multi-stage non-root Gunicorn image
+|-- LICENSE
+|-- Makefile
+|-- README.md
+|-- requirements.txt
+|-- start_server.sh          # Gunicorn launcher
+`-- test_app.py              # Endpoint & config safety tests
 ```
 
----
-
-## :zap: Quick Start & Deployment
+## Quick Start
 
 ### Prerequisites
-- Git `>= 2.40`
-- Docker Engine `>= 24.0` / Cloud CLI (AWS / GCP / Azure / Kubernetes)
+- Python `>= 3.12`
+- Docker Engine (optional, for container builds)
+- `kubectl` (optional, for client dry-run manifest checks)
 
-### Deployment Steps
+### Local Commands
+
 ```bash
 # 1. Clone the repository
 git clone https://github.com/tayyabmasood911/python-aws-cicd-pipeline.git
 cd python-aws-cicd-pipeline
 
-# 2. Inspect and configure environment parameters
-cp config/example.env config/.env
+# 2. Install dependencies
+make install
 
-# 3. Validate configurations and syntax
-# Run linters, dry-run validations, or unit test suites
+# 3. Run syntax check and pytest
+make lint
+make test
 
-# 4. Deploy workloads / infrastructure
-# Execute deployment manifests or container runtime
+# 4. Run locally on http://127.0.0.1:8080
+make run
+
+# 5. Build Docker image
+make docker-build
+
+# 6. Validate Kubernetes manifests and tests
+make validate
 ```
 
----
+## Optional AWS Deployment Setup
 
-## :gear: Configuration Reference
+### GitHub Actions (OIDC + SSM)
+1. Create an IAM role trusted by GitHub OIDC (`token.actions.githubusercontent.com`) scoped to this repository with permission to call `ssm:SendCommand` on the target instance(s).
+2. Add repository secret `AWS_DEPLOY_ROLE_ARN`.
+3. Add repository variables `ENABLE_AWS_DEPLOY=true` and `DEPLOY_INSTANCE_ID=<your-instance-id>`.
 
-| Parameter | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `ENVIRONMENT` | string | `production` | Deployment environment target (`staging`, `production`) |
-| `LOG_LEVEL` | string | `info` | Structured logging verbosity (`debug`, `info`, `warn`, `error`) |
-| `METRICS_ENABLED` | boolean | `true` | Enables real-time Prometheus / OpenTelemetry telemetry export |
-| `TLS_MIN_VERSION` | string | `TLSv1.3` | Minimum allowable TLS protocol version for network traffic |
+### AWS CodeBuild (`buildspec.yml`)
+1. Create SSM Parameter Store entries `/python-aws-cicd/deploy_host` and `/python-aws-cicd/deploy_instance_id` (or adjust `buildspec.yml` to deploy to ECS/EKS).
+2. Set `DEPLOY_MODE=ssm` on the CodeBuild project when ready to trigger deployments.
 
----
-
-## :lock: Security, Compliance & Governance
-
-1. **Least-Privilege Execution:** Services run under restricted service accounts with zero root permissions.
-2. **Encrypted Data In-Flight & At-Rest:** AES-256 / KMS envelope encryption for persistent state and TLS 1.3 for network transport.
-3. **Automated Supply Chain Security:** All dependencies and container images verified against CVE databases using Trivy and Semgrep.
-4. **Zero-Secret Guarantee:** No hardcoded tokens, passwords, or private keys exist in this codebase.
-
----
-
-## :bust_in_silhouette: Author & Maintainer
+## Author
 
 **Tayyab Masood**  
-Cloud Solutions Architect & Senior DevOps Engineer  
-- :globe_with_meridians: **GitHub:** [@tayyabmasood911](https://github.com/tayyabmasood911)  
-- :scroll: **Certification:** AWS Certified Solutions Architect - Associate  
+- GitHub: [@tayyabmasood911](https://github.com/tayyabmasood911)
 
----
+## License
 
-## :page_facing_up: License
-
-This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.

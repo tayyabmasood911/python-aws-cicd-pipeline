@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: python-aws-cicd-pipeline
+  namespace: python-aws-cicd
+  labels:
+    app.kubernetes.io/name: python-aws-cicd-pipeline
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: python-aws-cicd-pipeline
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
